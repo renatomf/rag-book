@@ -1,0 +1,724 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// 1 - FOUNDATION TABLES
+
+model Organization {
+  id                    String   @id @default(cuid())
+  name                  String
+  slug                  String   @unique
+  logo                  String?
+  domain                String?
+  currentDocuments      Int      @default(0)
+  currentStorage        BigInt      @default(0)
+  queryThisMonth        Int      @default(0)
+  lastQueryReset        DateTime @default(now())
+  aiCostThisMonthCents  Float    @default(0)
+  inputTokensThisMonth  Int      @default(0)
+  outputTokensThisMonth Int      @default(0)
+  totalTokensThisMonth  Int      @default(0)
+
+  isActive                  Boolean                    @default(true)
+  isSuspended               Boolean                    @default(false)
+  suspendedAt               DateTime?
+  suspensionReason          String?
+  deletedAt                 DateTime?
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
+  users                     User[]
+  documentGroups            DocumentGroup[]
+  documents                 Document[]
+  conversations             Conversation[]
+  companyConfigs            CompanyConfig[]
+  processingJobs            ProcessingJob[]
+  subscriptions             Subscription[]
+  usageAnalytics            UsageAnalytics[]
+  auditLogs                 AuditLog[]
+  organizationMediaConfigs  OrganizationMediaConfig[]
+  organizationVectorConfigs OrganizationVectorConfig[]
+  organizationGraphConfigs  OrganizationGraphConfig[]
+  organizationKeys          OrganizationKey[]
+  organizationSetups        OrganizationSetup[]
+
+  @@index([slug])
+  @@index([deletedAt])
+  @@map("organizations")
+}
+
+model User {
+  id              String     @id @default(cuid())
+  clerkId         String     @unique
+  email           String
+  firstName       String?
+  lastName        String?
+  imageUrl        String?
+  isPlatformAdmin Boolean    @default(false)
+  organizationId  String?
+  role            UserRole   @default(EMPLOYEE)
+  department      String?
+  isActive        Boolean    @default(true)
+  lastSeen        DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  documents       Document[] @relation("DocumentApprovals")
+
+  organization      Organization?      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversations     Conversation[]
+  messages          Message[]
+  auditLogs         AuditLog[]
+  platformAuditLogs PlatformAuditLog[]
+  feedbacks         Feedback[]
+
+  @@unique([clerkId, organizationId])
+  @@index([organizationId, role])
+  @@index([email])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  HR
+  MANAGER
+  EMPLOYEE
+}
+
+// 2 - KNOWLEDGE BASE TABLES
+
+model DocumentGroup {
+  id              String   @id @default(cuid())
+  organizationId  String
+  key             String
+  label           String
+  description     String?
+  isAuthoritative Boolean  @default(false)
+  authorityLevel  Int?     @default(0)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  documents    Document[]
+
+  @@unique([organizationId, key])
+  @@map("document_groups")
+}
+
+model Document {
+  id               String           @id @default(cuid())
+  organizationId   String
+  title            String
+  description      String?
+  fileName         String
+  fileUrl          String
+  fileType         FileType
+  fileSize         Int
+  isPublic         Boolean          @default(false)
+  allowedRoles     UserRole[]
+  department       String?
+  status           ProcessingStatus @default(PENDING)
+  requiresApproval Boolean          @default(false)
+  isApproved       Boolean          @default(false)
+  approvedById     String?
+  approvedAt       DateTime?
+  version          Int              @default(1)
+  isLatest         Boolean          @default(true)
+  deletedAt        DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  category         DocumentCategory @default(COMPANY_POLICIES)
+  fileHash         String?
+  textHash         String?
+  changeSummary    String?
+  documentGroupId  String
+  qdrantCollection String?
+
+  isDeprecated Boolean @default(false)
+  versionLabel String?
+
+  documentChunks DocumentChunk[]
+
+  approvedBy     User?           @relation("DocumentApprovals", fields: [approvedById], references: [id])
+  documentGroup  DocumentGroup   @relation(fields: [documentGroupId], references: [id], onDelete: Cascade)
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  messages       Message[]       @relation("MessageDocuments")
+  processingJobs ProcessingJob[]
+
+  @@unique([documentGroupId, version])
+  @@unique([organizationId, fileHash])
+  @@unique([organizationId, textHash])
+  @@index([organizationId, status])
+  @@index([status])
+  @@index([isPublic])
+  @@index([approvedById])
+  @@index([deletedAt])
+  @@index([documentGroupId, isLatest])
+  @@map("documents")
+}
+
+model DocumentChunk {
+  id            String   @id @default(cuid())
+  documentId    String
+  chunkIndex    Int
+  qdrantPointId String
+  pageNumber    Int?
+  sectionTitle  String?
+  hash          String?  @unique
+  createdAt     DateTime @default(now())
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, chunkIndex])
+  @@index([documentId, hash])
+  @@map("document_chunks")
+}
+
+enum DocumentCategory {
+  COMPANY_POLICIES
+  PRODUCT_OVERVIEW
+  KEY_CONTACTS
+  OFFICE_LOCATIONS
+  ONBOARDING
+  TECHNICAL_DOCUMENTATION
+}
+
+enum FileType {
+  PDF
+  DOCX
+  TXT
+  XLSX
+  XLS
+}
+
+enum ProcessingStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+// AI CHAT SYSTEM
+
+model Conversation {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String
+  title          String
+  summary        String?
+  isActive       Boolean  @default(true)
+  isPinned       Boolean  @default(false)
+  messageCount   Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages     Message[]
+
+  @@index([organizationId])
+  @@index([userId])
+  @@map("conversations")
+}
+
+model Message {
+  id             String      @id @default(cuid())
+  conversationId String
+  userId         String
+  role           MessageRole @default(USER)
+  content        String
+  model          String?
+  inputTokens    Int?
+  outputTokens   Int?
+  totalTokens    Int?
+  responseTimeMs Int?
+  confidence     Float?
+  sources        Json?
+  isHelpful      Boolean?
+  feedbackRating Int?
+  feedbackText   String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sourceDocuments Document[]   @relation("MessageDocuments")
+  user            User         @relation(fields: [userId], references: [id])
+
+  @@index([conversationId])
+  @@index([userId])
+  @@map("messages")
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+// AI CONFIGURATION
+
+model Llm {
+  id                     String   @id @default(cuid())
+  type                   LlmType
+  provider               String
+  modelName              String
+  description            String?
+  embeddingModelName     String?
+  contextWindow          Int?
+  maxOutputTokens        Int?
+  defaultTemperature     Float?   @default(0.7)
+  supportsStreaming      Boolean  @default(false)
+  supportsVision         Boolean  @default(false)
+  supportsTools          Boolean  @default(false)
+  inputPriceLowPerM      Float?
+  inputPriceHighPerM     Float?
+  outputPriceLowPerM     Float?
+  outputPriceHighPerM    Float?
+  embeddingPriceLowPerM  Float?
+  embeddingPriceHighPerM Float?
+  tokenThreshold         Int?
+  isActive               Boolean  @default(true)
+  isDefault              Boolean  @default(false)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  @@unique([provider, modelName])
+  @@map("llms")
+}
+
+model CompanyConfig {
+  id                 String               @id @default(cuid())
+  organizationId     String               @unique
+  llmId              String
+  preferredRag       PREFERRED_RAG_METHOD @default(AUTO)
+  systemPrompt       String?
+  temperature        Float?               @default(0.7)
+  tone               String
+  language           String
+  strictMode         Boolean              @default(false)
+  maxTokens          Int                  @default(2048)
+  includeSources     Boolean              @default(true)
+  allowFileUploads   Boolean              @default(true)
+  allowConversations Boolean              @default(true)
+  requireApproval    Boolean              @default(false)
+  roleBasedFiltering Boolean              @default(true)
+  brandColor         String?
+  welcomeMessage     String?
+  placeholderText    String?
+  slackEnabled       Boolean              @default(false)
+  slackWebhook       String?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("company_configs")
+}
+
+enum PREFERRED_RAG_METHOD {
+  VECTOR
+  HYBRID
+  GRAPH
+  AUTO
+  ALL
+}
+
+enum LlmType {
+  GPT
+  GEMINI
+  CLAUDE
+}
+
+// PROCESSING PIPELINE
+
+model ProcessingJob {
+  id             String           @id @default(cuid())
+  organizationId String
+  documentId     String
+  status         ProcessingStatus @default(PENDING)
+  progress       Int              @default(0)
+  errorMessage   String?
+  stage          ProcessingStage  @default(EXTRACTING)
+  startedAt      DateTime?
+  completedAt    DateTime?
+  chunksCreated  Int              @default(0)
+  chunksEmbedded Int              @default(0)
+  totalChunks    Int              @default(0)
+  attempts       Int              @default(0)
+  maxAttempts    Int              @default(3)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  document     Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([documentId])
+  @@index([status])
+  @@map("processing_jobs")
+}
+
+enum ProcessingStage {
+  EXTRACTING
+  CHUNKING
+  EMBEDDING
+  INDEXING
+  COMPLETED
+  FAILED
+}
+
+// BILLING SUBSCRIPTION
+
+model Plan {
+  id                String           @id @default(cuid())
+  title             SubscriptionPlan @default(FREE)
+  maxDocuments      Int?
+  maxQueries        Int?             @default(50)
+  maxStorageMb      Int?
+  maxUsers          Int?             @default(5)
+  allowIntegrations Boolean          @default(false)
+  priceUSDCents     Int?             @default(0)
+  stripePriceId     String?
+  isActive          Boolean          @default(true)
+  createdAt         DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  paypalPlanId      String?
+  maxTokensPerMonth Int?
+  llmSwitch         Boolean          @default(false)
+  subscriptions     Subscription[]
+
+  @@index([title])
+  @@map("plans")
+}
+
+model Subscription {
+  id                     String             @id @default(cuid())
+  organizationId         String
+  stripeSubscriptionId   String?
+  stripePriceId          String?
+  stripeCurrentPeriodEnd DateTime?
+  status                 SubscriptionStatus @default(ACTIVE)
+  billingCycle           BillingCycle       @default(MONTHLY)
+  currency               String             @default("USD")
+  trialEndAt             DateTime?
+  cancelAtPeriodEnd      Boolean            @default(false)
+  canceledAt             DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  planId                  String
+  stripeCancelAtPeriodEnd DateTime?
+  currentPeriodEnd        DateTime?
+  currentPeriodStart      DateTime? @default(now())
+
+  paypalNextBillingTime DateTime?
+  paypalPlanId          String?
+  paypalStatus          String?
+  paypalSubscriptionId  String?
+  provider              PaymentProvider @default(STRIPE)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan         Plan         @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([planId])
+  @@index([status])
+  @@index([provider])
+  @@index([currentPeriodEnd])
+  @@map("subscriptions")
+}
+
+enum PaymentProvider {
+  STRIPE
+  PAYPAL
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+  TRIALING
+  INCOMPLETE
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  BUSINESS
+}
+
+// ANALYTICS AND MONITORING
+
+model UsageAnalytics {
+  id                  String   @id @default(cuid())
+  organizationId      String
+  date                DateTime @db.Date
+  month               Int
+  year                Int
+  totalQueries        Int      @default(0)
+  successfulQueries   Int      @default(0)
+  failedQueries       Int      @default(0)
+  averageResponseTime Float    @default(0)
+  documentsUploaded   Int      @default(0)
+  documentsProcessed  Int      @default(0)
+  documentsFailed     Int      @default(0)
+  activeUsers         Int      @default(0)
+  newConversations    Int      @default(0)
+  totalMessages       Int      @default(0)
+  totalTokensUsed     Int      @default(0)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  estimatedCostCents  Float    @default(0)
+  inputTokensUsed     Int      @default(0)
+  outputTokensUsed    Int      @default(0)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, date])
+  @@index([organizationId, month])
+  @@index([organizationId, year, month])
+  @@map("usage_analytics")
+}
+
+model AuditLog {
+  id             String      @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         AuditAction
+  entityType     String
+  entityId       String?
+  description    String
+  ipAddress      String?
+  userAgent      String?
+  oldValue       Json?
+  newValue       Json?
+  createdAt      DateTime    @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id])
+
+  @@index([organizationId, createdAt])
+  @@index([userId])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+model PlatformAuditLog {
+  id              String              @id @default(cuid())
+  platformAdminId String
+  action          PlatformAuditAction
+  targetOrgId     String?
+  targetUserId    String?
+  entityType      String
+  entityId        String?
+  description     String
+  ipAddress       String?
+  userAgent       String?
+  oldValue        Json?
+  newValue        Json?
+  createdAt       DateTime            @default(now())
+
+  platform User @relation(fields: [platformAdminId], references: [id], onDelete: Cascade)
+
+  @@index([platformAdminId, createdAt])
+  @@index([action])
+  @@index([targetOrgId])
+  @@map("platform_audit_logs")
+}
+
+enum PlatformAuditAction {
+  ORG_VIEWED
+  ORG_SUSPENDED
+  ORG_ACTIVATED
+  ORG_DELETED
+  ORG_PLAN_CHANGED
+  ORG_LIMITS_OVERRIDDEN
+  SUBSCRIPTION_MANUALLY_CHANGED
+  CREDITS_GRANTED
+  REFUND_ISSUED
+  PROCESSING_JOB_RETRIED
+  DOCUMENT_REPROCESSED
+  QDRANT_STAT_VIEWED
+  AI_LOGS_VIEWED
+  USER_IMPERSONATED
+  ABUSE_INVESTIGATED
+  TOS_ENFORCED
+  GDPR_DELETION_PROCESSED
+  GLOBAL_ANALYTICS_VIEWED
+  FEATURE_FLAG_CHANGED
+  SYSTEM_CONFIG_UPDATED
+}
+
+enum AuditAction {
+  USER_LOGIN
+  USER_LOGOUT
+  USER_CREATED
+  USER_UPDATED
+  USER_DELETED
+  DOCUMENT_UPLOADED
+  DOCUMENT_APPROVED
+  DOCUMENT_DELETED
+  SUBSCRIPTION_CREATED
+  SUBSCRIPTION_CANCELED
+  SUBSCRIPTION_UPDATED
+  QUERY_EXECUTED
+  ROLE_CHANGED
+}
+
+// INFRASTRUCTURE & PROVIDERS
+
+model MediaStorageProvider {
+  id                        String                     @id @default(cuid())
+  name                      String                     @unique
+  isActive                  Boolean                    @default(true)
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
+  organizationMediaConfigs  OrganizationMediaConfig[]
+
+  @@map("media_storage_providers")
+}
+
+model VectorDatabaseProvider {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  organizationVectorConfigs OrganizationVectorConfig[]
+
+  @@map("vector_database_providers")
+}
+
+model GraphDatabaseProvider {
+  id                       String                    @id @default(cuid())
+  name                     String                    @unique
+  isActive                 Boolean                   @default(true)
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
+  organizationGraphConfigs OrganizationGraphConfig[]
+
+  @@map("graph_database_providers")
+}
+
+model OrganizationMediaConfig {
+  id                   String   @id @default(cuid())
+  organizationId       String
+  providerId           String
+  isActive             Boolean  @default(true)
+  encryptedCredentials String
+  createdAt             DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  name                 String
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider     MediaStorageProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, providerId, name])
+  @@map("organization_media_configs")
+}
+
+model OrganizationVectorConfig {
+  id                   String   @id @default(cuid())
+  organizationId       String
+  providerId           String
+  isActive             Boolean  @default(false)
+  encryptedCredentials String
+  createdAt             DateTime @default(now())
+  updatedAt            DateTime @default(now())
+  name                 String
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider     VectorDatabaseProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, providerId, name])
+  @@map("organization_vector_configs")
+}
+
+model OrganizationGraphConfig {
+  id                   String   @id @default(cuid())
+  organizationId       String
+  providerId           String
+  isActive             Boolean  @default(false)
+  encryptedCredentials String
+  createdAt             DateTime @default(now())
+  updatedAt            DateTime @default(now())
+  name                 String
+
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider     GraphDatabaseProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, providerId, name])
+  @@map("organization_graph_configs")
+}
+
+// SECURITY & ENCRYPTION
+
+model OrganizationKey {
+  id             String    @id @default(cuid())
+  organizationId String
+  encryptedKey   String
+  version        Int       @default(1)
+  isActive       Boolean   @default(true)
+  rotateAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  isUserManaged  Boolean   @default(false)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, version])
+  @@index([organizationId, isActive])
+  @@map("organization_keys")
+}
+
+// ONBOARDING UX
+
+model OrganizationSetup {
+  id              String  @id @default(cuid())
+  organizationId  String  @unique
+  encryptionSetup Boolean @default(false)
+  apiSetup        Boolean @default(false)
+  configSetup     Boolean @default(false)
+  documentSetup   Boolean @default(false)
+  testCompleted   Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("organization_setups")
+}
+
+// EXTRA FEATURES (FEATURES IMPROVEMENTS)
+
+model Feedback {
+  id        String         @id @default(cuid())
+  userId    String
+  content   String
+  status    FeedbackStatus @default(OPEN)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+  @@map("feedbacks")
+}
+
+enum FeedbackStatus {
+  OPEN
+  RESOLVED
+}
